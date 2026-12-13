@@ -1,0 +1,50 @@
+{
+  "name": "@plylang/d1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Typed Cloudflare D1 SQL query and batch helpers for Ply.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/algosail/ply-d1.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist",
+    "foreign"
+  ],
+  "scripts": {
+    "build": "plylang build --exports",
+    "test": "plylang test && node --test test/*.test.mjs",
+    "doc": "plylang docs --out README.md"
+  },
+  "ply": {
+    "source": "src",
+    "foreign": "foreign",
+    "out": "dist",
+    "language": 2,
+    "entry": "D1"
+  },
+  "dependencies": {
+    "@plylang/either": "^1.0.0",
+    "@plylang/kit": "^1.1.0",
+    "@plylang/maybe": "^1.0.0",
+    "@plylang/prelude": "^2.0.0",
+    "@plylang/task": "^1.0.1"
+  },
+  "devDependencies": {
+    "@plylang/effect": "^1.1.0",
+    "@plylang/plylang": "^2.0.6"
+  },
+  "exports": {
+    ".": {
+      "ply": "./dist/D1.d.ply",
+      "import": "./dist/D1.js"
+    }
+  }
+}
