@@ -1,175 +1,167 @@
 '' Typed Cloudflare D1 SQL query, parameter binding, and batch execution helpers.
 '' Missing rows decode as Maybe (Nothing), and missing DB bindings fail cleanly inside Task Either.
 
-(
-  hasDb, hasDefaultDb,
-  Param, PStr, PNum, PBool, PNull, maybeStrParam, maybeNumParam, paramsJson,
-  p0, p1, p2, p3, p4, p5,
-  Stmt, stmt,
-  queryOneOn, queryRowsOn, execOn, execBatchOn,
-  queryOne, queryRows, queryMaybeAs, queryAs, queryRowsAs, queryCount,
-  execParams, execBatchParams
-) @
-
-"@plylang/prelude" ( map, append, prepend, equal ) ~
-"@plylang/maybe" ( Maybe, Just, Nothing, fromMaybe ) ~
-"@plylang/either" ( Either ) ~
-"@plylang/task" ( Task, Promise, promise ) ~
-"@plylang/kit/Http/Json" (
-  Json, emptyJson, strJson, numJson, nullJson,
-  arrayJson, arrayOfJson, isNullJson, insertJson, numAt, strFromJson
-) ~
-"@plylang/kit/Http/Request" ( Bindings, emptyBindings ) ~
+.use "@plylang/prelude" map append prepend equal ;
+.use "@plylang/maybe" Maybe Just Nothing fromMaybe ;
+.use "@plylang/either" Either ;
+.use "@plylang/task" Task Promise promise ;
+.use "@plylang/kit/Http/Json"
+  Json emptyJson strJson numJson nullJson arrayJson arrayOfJson isNullJson insertJson numAt
+  strFromJson
+;
+.use "@plylang/kit/Http/Request" Bindings emptyBindings ;
 
 '' Returns true when the named Cloudflare D1 database binding is present and usable.
-.hasDb ( Bindings Str -- Bool ) **
-"missingNamedDb" < false > [ emptyBindings "DB" hasDb ] ??
+..foreign hasDb ( Bindings Str -- Bool ) ;
+
+.example "missingNamedDb" < false > emptyBindings "DB" hasDb ;
 
 '' Returns true when the default "DB" binding is present and usable.
-.hasDefaultDb ( Bindings -- Bool ) [ "DB" hasDb ] ::
-"missingDefaultDb" < false > [ emptyBindings hasDefaultDb ] ??
+..def hasDefaultDb ( Bindings -- Bool ) "DB" hasDb ;
 
-.oneOn ( Bindings Str Str Json -- ( Promise Json ) ) **
-.rowsOn ( Bindings Str Str Json -- ( Promise Json ) ) **
-.runOn ( Bindings Str Str Json -- ( Promise Json ) ) **
-.batchOn ( Bindings Str Json -- ( Promise Json ) ) **
+.example "missingDefaultDb" < false > emptyBindings hasDefaultDb ;
+
+.foreign oneOn ( Bindings Str Str Json -- ( Promise Json ) ) ;
+
+.foreign rowsOn ( Bindings Str Str Json -- ( Promise Json ) ) ;
+
+.foreign runOn ( Bindings Str Str Json -- ( Promise Json ) ) ;
+
+.foreign batchOn ( Bindings Str Json -- ( Promise Json ) ) ;
 
 '' Typed SQL bind parameter for Cloudflare D1 (SQLite). PBool binds as 1 or 0.
-.Param (
-  PStr Str
-  | PNum Num
-  | PBool Bool
-  | PNull
-) ;
+..data Param | PStr Str | PNum Num | PBool Bool | PNull ;
 
 '' Converts an optional string into a SQL bind parameter (Just -> PStr, Nothing -> PNull).
-.maybeStrParam ( ( Maybe Str ) -- Param ) [
+..def maybeStrParam ( ( Maybe Str ) -- Param )
   Just -> Just>> PStr,
   Nothing -> drop PNull
-] ::
+;
 
 '' Converts an optional number into a SQL bind parameter (Just -> PNum, Nothing -> PNull).
-.maybeNumParam ( ( Maybe Num ) -- Param ) [
+..def maybeNumParam ( ( Maybe Num ) -- Param )
   Just -> Just>> PNum,
   Nothing -> drop PNull
-] ::
+;
 
-.paramJson ( Param -- Json ) [
+.def paramJson ( Param -- Json )
   PStr -> PStr>> strJson,
   PNum -> PNum>> numJson,
   PBool -> PBool>> [ 1 ] [ 0 ] if numJson,
   PNull -> drop nullJson
-] ::
+;
 
 '' Encodes an array of SQL parameters into a JSON array for D1 binding.
-.paramsJson ( ( Array Param ) -- Json ) [
-  [ paramJson ] map arrayJson
-] ::
-"paramsJsonEncodes" < "[\"ada\",1,0,null]" > [
+..def paramsJson ( ( Array Param ) -- Json ) [ paramJson ] map arrayJson ;
+
+.example "paramsJsonEncodes" < "[\"ada\",1,0,null]" >
   "ada" PStr true PBool false PBool PNull p4 paramsJson strFromJson
-] ??
+;
 
 '' Builds an empty SQL parameter list.
-.p0 ( -- ( Array Param ) ) [ <> ] ::
+..def p0 ( -- ( Array Param ) ) <> ;
+
 '' Builds a 1-element SQL parameter list.
-.p1 ( Param -- ( Array Param ) ) [ <> swap append ] ::
+..def p1 ( Param -- ( Array Param ) ) <> swap append ;
+
 '' Builds a 2-element SQL parameter list.
-.p2 ( Param Param -- ( Array Param ) ) [ <> swap prepend swap prepend ] ::
+..def p2 ( Param Param -- ( Array Param ) ) <> swap prepend swap prepend ;
+
 '' Builds a 3-element SQL parameter list.
-.p3 ( Param Param Param -- ( Array Param ) ) [ <> swap prepend swap prepend swap prepend ] ::
+..def p3 ( Param Param Param -- ( Array Param ) )
+  <> swap prepend swap prepend swap prepend
+;
+
 '' Builds a 4-element SQL parameter list.
-.p4 ( Param Param Param Param -- ( Array Param ) ) [ <> swap prepend swap prepend swap prepend swap prepend ] ::
+..def p4 ( Param Param Param Param -- ( Array Param ) )
+  <> swap prepend swap prepend swap prepend swap prepend
+;
+
 '' Builds a 5-element SQL parameter list.
-.p5 ( Param Param Param Param Param -- ( Array Param ) ) [ <> swap prepend swap prepend swap prepend swap prepend swap prepend ] ::
+..def p5 ( Param Param Param Param Param -- ( Array Param ) )
+  <> swap prepend swap prepend swap prepend swap prepend swap prepend
+;
 
 '' SQL statement paired with bound parameters for atomic D1 batch execution.
-.Stmt (
-  Stmt
-    .sql Str
-    .params ( Array Param )
-) ;
+..data Stmt .sql Str .params (Array Param) ;
 
 '' Constructs a Stmt from a SQL string and its parameter array.
-.stmt ( Str ( Array Param ) -- Stmt ) [ Stmt ] ::
+..def stmt ( Str ( Array Param ) -- Stmt ) Stmt ;
 
-.stmtJson ( Stmt -- Json ) [
+.def stmtJson ( Stmt -- Json )
   [ sql>> strJson ] [ params>> paramsJson ] bi
   [ emptyJson "sql" ] dip2
   [ insertJson "params" ] dip
   insertJson
-] ::
+;
 
-.optRow ( Json -- ( Maybe Json ) ) [
-  dup isNullJson [ drop Nothing ] [ Just ] if
-] ::
+.def optRow ( Json -- ( Maybe Json ) ) dup isNullJson [ drop Nothing ] [ Just ] if ;
 
 '' Executes a query on a named D1 binding and returns the first row as Maybe Json.
-.queryOneOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) ) [
+..def queryOneOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) )
   paramsJson [ oneOn ] cons cons cons cons promise
   [ [ optRow ] map ] map
-] ::
+;
 
 '' Executes a query on a named D1 binding and returns all matching rows as an array of Json objects.
-.queryRowsOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) ) [
+..def queryRowsOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) )
   paramsJson [ rowsOn ] cons cons cons cons promise
   [ [ arrayOfJson ] map ] map
-] ::
+;
 
 '' Executes a write statement on a named D1 binding and returns the number of affected rows.
-.execOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str Num ) ) ) [
+..def execOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
   paramsJson [ runOn ] cons cons cons cons promise
   [ [ "changes" numAt ] map ] map
-] ::
+;
 
 '' Executes a batch of statements atomically on a named D1 binding.
-.execBatchOn ( Bindings Str ( Array Stmt ) -- ( Task ( Either Str Unit ) ) ) [
+..def execBatchOn ( Bindings Str ( Array Stmt ) -- ( Task ( Either Str Unit ) ) )
   [ stmtJson ] map arrayJson [ batchOn ] cons cons cons promise
   [ [ drop unit ] map ] map
-] ::
+;
 
 '' Executes a query on the default "DB" binding and returns the first row as Maybe Json.
-.queryOne ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) ) [
+..def queryOne ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) )
   [ "DB" swap ] dip queryOneOn
-] ::
+;
 
 '' Executes a query on the default "DB" binding and returns all matching rows.
-.queryRows ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) ) [
+..def queryRows ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) )
   [ "DB" swap ] dip queryRowsOn
-] ::
+;
 
 '' Queries the default "DB" binding for at most one row and decodes it if present.
-.queryMaybeAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Maybe a ) ) ) ) [
+..def queryMaybeAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Maybe a ) ) ) )
   [ queryOne ] dip
   [ [ map ] cons map ] cons map
-] ::
+;
 
-.decodeOrEmpty ( ( Maybe Json ) ( Json -- a ) -- a ) [
-  [ emptyJson fromMaybe ] dip call
-] ::
+.def decodeOrEmpty ( ( Maybe Json ) ( Json -- a ) -- a ) [ emptyJson fromMaybe ] dip call ;
 
 '' Queries the default "DB" binding for one row and decodes it (passing an empty object if absent).
-.queryAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str a ) ) ) [
+..def queryAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str a ) ) )
   [ queryOne ] dip
   [ [ decodeOrEmpty ] cons map ] cons map
-] ::
+;
 
 '' Queries the default "DB" binding for all matching rows and decodes each row.
-.queryRowsAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Array a ) ) ) ) [
+..def queryRowsAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Array a ) ) ) )
   [ queryRows ] dip
   [ [ map ] cons map ] cons map
-] ::
+;
 
 '' Executes a COUNT query on the default "DB" binding, reading the numeric "count" column.
-.queryCount ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) ) [
+..def queryCount ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
   [ "count" numAt ] queryAs
-] ::
+;
 
 '' Executes a write statement on the default "DB" binding and returns the number of affected rows.
-.execParams ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) ) [
+..def execParams ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
   [ "DB" swap ] dip execOn
-] ::
+;
 
 '' Executes a batch of statements atomically on the default "DB" binding.
-.execBatchParams ( Bindings ( Array Stmt ) -- ( Task ( Either Str Unit ) ) ) [
+..def execBatchParams ( Bindings ( Array Stmt ) -- ( Task ( Either Str Unit ) ) )
   [ "DB" ] dip execBatchOn
-] ::
+;
