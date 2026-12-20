@@ -1,15 +1,80 @@
-'' Typed Cloudflare D1 SQL query, parameter binding, and batch execution helpers.
-'' Missing rows decode as Maybe (Nothing), and missing DB bindings fail cleanly inside Task Either.
+'' Typed Cloudflare D1 SQL query, parameter binding, JsonDecoder integration, and batch helpers.
+'' Missing rows always decode as Maybe (Nothing), and errors are typed as DbError inside Task Either.
 
-.use "@plylang/prelude" map append prepend equal ;
+.use "@plylang/prelude" Show Setoid map chain fold append prepend equal lte dec concat ;
 .use "@plylang/maybe" Maybe Just Nothing fromMaybe ;
-.use "@plylang/either" Either ;
-.use "@plylang/task" Task Promise promise ;
+.use "@plylang/either" Either Left Right ;
+.use "@plylang/strings" contains joinWith ;
+.use "@plylang/task" Task Promise promise mapLeftTask ;
 .use "@plylang/kit/Http/Json"
   Json emptyJson strJson numJson nullJson arrayJson arrayOfJson isNullJson insertJson numAt
   strFromJson
 ;
+.use "@plylang/kit/Http/Json/Decode" JsonDecoder decodeJson ;
 .use "@plylang/kit/Http/Request" Bindings emptyBindings ;
+
+'' Typed D1 / SQLite database error.
+..data DbError
+  | UniqueViolation Str
+  | ForeignKeyViolation Str
+  | NotNullViolation Str
+  | DbDecodeError (Array Str)
+  | DbUnavailable Str
+  | DbFailure Str
+;
+
+'' Extracts a human-readable diagnostic message from a DbError.
+..def dbErrorMessage ( DbError -- Str )
+  UniqueViolation -> UniqueViolation>>,
+  ForeignKeyViolation -> ForeignKeyViolation>>,
+  NotNullViolation -> NotNullViolation>>,
+  DbDecodeError -> DbDecodeError>> "; " joinWith,
+  DbUnavailable -> DbUnavailable>>,
+  DbFailure -> DbFailure>>
+;
+
+'' Returns true when the DbError is a UNIQUE constraint violation.
+..def isUniqueViolation ( DbError -- Bool )
+  UniqueViolation -> drop true,
+  _ -> drop false
+;
+
+.impl Show DbError
+  .show [ dbErrorMessage ]
+;
+
+.impl Setoid DbError
+  .equal [
+    UniqueViolation UniqueViolation -> [ UniqueViolation>> ] bia equal,
+    ForeignKeyViolation ForeignKeyViolation -> [ ForeignKeyViolation>> ] bia equal,
+    NotNullViolation NotNullViolation -> [ NotNullViolation>> ] bia equal,
+    DbDecodeError DbDecodeError -> [ DbDecodeError>> ] bia equal,
+    DbUnavailable DbUnavailable -> [ DbUnavailable>> ] bia equal,
+    DbFailure DbFailure -> [ DbFailure>> ] bia equal,
+    _ _ -> drop2 false
+  ]
+;
+
+'' Classifies a raw SQLite/D1 error string into a typed DbError.
+..def classifyDbError ( Str -- DbError )
+  dup "is not configured" contains
+  [ DbUnavailable ]
+  [ dup "UNIQUE constraint failed" contains
+    [ UniqueViolation ]
+    [ dup "FOREIGN KEY constraint failed" contains
+      [ ForeignKeyViolation ]
+      [ dup "NOT NULL constraint failed" contains
+        [ NotNullViolation ]
+        [ DbFailure ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.example "classifyUnique" < true >
+  "UNIQUE constraint failed: users.name" classifyDbError isUniqueViolation
+;
 
 '' Returns true when the named Cloudflare D1 database binding is present and usable.
 ..foreign hasDb ( Bindings Str -- Bool ) ;
@@ -82,6 +147,22 @@
   <> swap prepend swap prepend swap prepend swap prepend swap prepend
 ;
 
+.def buildPlaceholders ( ( Array Str ) Num -- ( Array Str ) )
+  dup 0 lte
+  [ drop ]
+  [ [ "?" append ] dip dec buildPlaceholders ]
+  if
+;
+
+'' Builds N comma-separated SQL `?` placeholders (e.g. `3 inPlaceholders` -> `"?, ?, ?"`).
+..def inPlaceholders ( Num -- Str )
+  <> swap buildPlaceholders ", " joinWith
+;
+
+.example "inPlaceholdersThree" < "?, ?, ?" > 3 inPlaceholders ;
+
+.example "inPlaceholdersZero" < "" > 0 inPlaceholders ;
+
 '' SQL statement paired with bound parameters for atomic D1 batch execution.
 ..data Stmt .sql Str .params (Array Param) ;
 
@@ -98,70 +179,104 @@
 .def optRow ( Json -- ( Maybe Json ) ) dup isNullJson [ drop Nothing ] [ Just ] if ;
 
 '' Executes a query on a named D1 binding and returns the first row as Maybe Json.
-..def queryOneOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) )
+..def queryOneOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either DbError ( Maybe Json ) ) ) )
   paramsJson [ oneOn ] cons cons cons cons promise
+  [ classifyDbError ] mapLeftTask
   [ [ optRow ] map ] map
 ;
 
 '' Executes a query on a named D1 binding and returns all matching rows as an array of Json objects.
-..def queryRowsOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) )
+..def queryRowsOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either DbError ( Array Json ) ) ) )
   paramsJson [ rowsOn ] cons cons cons cons promise
+  [ classifyDbError ] mapLeftTask
   [ [ arrayOfJson ] map ] map
 ;
 
 '' Executes a write statement on a named D1 binding and returns the number of affected rows.
-..def execOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
+..def execOn ( Bindings Str Str ( Array Param ) -- ( Task ( Either DbError Num ) ) )
   paramsJson [ runOn ] cons cons cons cons promise
+  [ classifyDbError ] mapLeftTask
   [ [ "changes" numAt ] map ] map
 ;
 
 '' Executes a batch of statements atomically on a named D1 binding.
-..def execBatchOn ( Bindings Str ( Array Stmt ) -- ( Task ( Either Str Unit ) ) )
+..def execBatchOn ( Bindings Str ( Array Stmt ) -- ( Task ( Either DbError Unit ) ) )
   [ stmtJson ] map arrayJson [ batchOn ] cons cons cons promise
+  [ classifyDbError ] mapLeftTask
   [ [ drop unit ] map ] map
 ;
 
 '' Executes a query on the default "DB" binding and returns the first row as Maybe Json.
-..def queryOne ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Maybe Json ) ) ) )
+..def queryOne ( Bindings Str ( Array Param ) -- ( Task ( Either DbError ( Maybe Json ) ) ) )
   [ "DB" swap ] dip queryOneOn
 ;
 
 '' Executes a query on the default "DB" binding and returns all matching rows.
-..def queryRows ( Bindings Str ( Array Param ) -- ( Task ( Either Str ( Array Json ) ) ) )
+..def queryRows ( Bindings Str ( Array Param ) -- ( Task ( Either DbError ( Array Json ) ) ) )
   [ "DB" swap ] dip queryRowsOn
 ;
 
-'' Queries the default "DB" binding for at most one row and decodes it if present.
-..def queryMaybeAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Maybe a ) ) ) )
+'' Queries the default "DB" binding for at most one row and maps it with a pure function if present.
+..def queryMaybeAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either DbError ( Maybe a ) ) ) )
   [ queryOne ] dip
   [ [ map ] cons map ] cons map
 ;
 
-.def decodeOrEmpty ( ( Maybe Json ) ( Json -- a ) -- a ) [ emptyJson fromMaybe ] dip call ;
-
-'' Queries the default "DB" binding for one row and decodes it (passing an empty object if absent).
-..def queryAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str a ) ) )
-  [ queryOne ] dip
-  [ [ decodeOrEmpty ] cons map ] cons map
+.def decodeOptRow ( ( Maybe Json ) ( JsonDecoder a ) -- ( Either DbError ( Maybe a ) ) )
+  Just _ ->
+    [ Just>> ] dip decodeJson
+    [ Right -> Right>> Just Right,
+      Left -> Left>> DbDecodeError Left ] call,
+  Nothing _ -> drop2 Nothing Right
 ;
 
-'' Queries the default "DB" binding for all matching rows and decodes each row.
-..def queryRowsAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either Str ( Array a ) ) ) )
+'' Queries the default "DB" binding for at most one row and decodes it with a fallible JsonDecoder.
+'' Schema mismatches fail cleanly as Left (DbDecodeError ...).
+..def queryMaybeDecode (
+  Bindings Str ( Array Param ) ( JsonDecoder a )
+  -- ( Task ( Either DbError ( Maybe a ) ) )
+)
+  [ queryOne ] dip
+  [ [ decodeOptRow ] cons chain ] cons map
+;
+
+'' Queries the default "DB" binding for all matching rows and maps each row with a pure function.
+..def queryRowsAs ( Bindings Str ( Array Param ) ( Json -- a ) -- ( Task ( Either DbError ( Array a ) ) ) )
   [ queryRows ] dip
   [ [ map ] cons map ] cons map
 ;
 
-'' Executes a COUNT query on the default "DB" binding, reading the numeric "count" column.
-..def queryCount ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
-  [ "count" numAt ] queryAs
+.def stepDecodeRow ( ( Either DbError ( Array a ) ) Json ( JsonDecoder a ) -- ( Either DbError ( Array a ) ) )
+  decodeJson
+  [ Right -> Right>> [ [ append ] cons map ] call,
+    Left -> nip Left>> DbDecodeError Left ] call
+;
+
+.def decodeAllRows ( ( Array Json ) ( JsonDecoder a ) -- ( Either DbError ( Array a ) ) )
+  <> Right swap [ stepDecodeRow ] cons fold
+;
+
+'' Queries the default "DB" binding for all rows and decodes each with a fallible JsonDecoder.
+..def queryRowsDecode (
+  Bindings Str ( Array Param ) ( JsonDecoder a )
+  -- ( Task ( Either DbError ( Array a ) ) )
+)
+  [ queryRows ] dip
+  [ [ decodeAllRows ] cons chain ] cons map
+;
+
+'' Executes a COUNT query on the default "DB" binding, reading the numeric "count" column (0 if absent).
+..def queryCount ( Bindings Str ( Array Param ) -- ( Task ( Either DbError Num ) ) )
+  [ "count" numAt ] queryMaybeAs
+  [ [ 0 fromMaybe ] map ] map
 ;
 
 '' Executes a write statement on the default "DB" binding and returns the number of affected rows.
-..def execParams ( Bindings Str ( Array Param ) -- ( Task ( Either Str Num ) ) )
+..def execParams ( Bindings Str ( Array Param ) -- ( Task ( Either DbError Num ) ) )
   [ "DB" swap ] dip execOn
 ;
 
 '' Executes a batch of statements atomically on the default "DB" binding.
-..def execBatchParams ( Bindings ( Array Stmt ) -- ( Task ( Either Str Unit ) ) )
+..def execBatchParams ( Bindings ( Array Stmt ) -- ( Task ( Either DbError Unit ) ) )
   [ "DB" ] dip execBatchOn
 ;

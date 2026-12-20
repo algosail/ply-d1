@@ -2,13 +2,15 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { Effect, perform } from "@plylang/effect"
 import { fork } from "@plylang/task/Core"
-import { strAt, numAt } from "@plylang/kit/Http/Json"
+import { strAt } from "@plylang/kit/Http/Json"
+import { jField, jStr } from "@plylang/kit/Http/Json/Decode"
 
 function wait(task) {
   return new Promise((resolve) => {
     perform(fork(task, (value) => Effect(() => { resolve(value) })))
   })
 }
+
 import {
   hasDb,
   hasDefaultDb,
@@ -22,11 +24,14 @@ import {
   stmt,
   queryOne,
   queryMaybeAs,
-  queryAs,
+  queryMaybeDecode,
   queryRowsAs,
+  queryRowsDecode,
   queryCount,
   execParams,
   execBatchParams,
+  isUniqueViolation,
+  dbErrorMessage,
 } from "../dist/D1.js"
 
 function mockD1() {
@@ -34,6 +39,7 @@ function mockD1() {
   let firstResult = null
   let allResults = []
   let runChanges = 1
+  let nextError = null
 
   const db = {
     prepare(sql) {
@@ -43,14 +49,17 @@ function mockD1() {
           return {
             async first() {
               calls.push({ kind: "first", ...entry })
+              if (nextError) { const e = nextError; nextError = null; throw e }
               return firstResult
             },
             async all() {
               calls.push({ kind: "all", ...entry })
+              if (nextError) { const e = nextError; nextError = null; throw e }
               return { results: allResults }
             },
             async run() {
               calls.push({ kind: "run", ...entry })
+              if (nextError) { const e = nextError; nextError = null; throw e }
               return { meta: { changes: runChanges } }
             },
             _entry: entry,
@@ -60,6 +69,7 @@ function mockD1() {
     },
     async batch(stmts) {
       calls.push({ kind: "batch", stmts: stmts.map((s) => s._entry) })
+      if (nextError) { const e = nextError; nextError = null; throw e }
       return stmts.map(() => ({ success: true }))
     },
   }
@@ -70,6 +80,7 @@ function mockD1() {
     setFirst(row) { firstResult = row },
     setAll(rows) { allResults = rows },
     setChanges(n) { runChanges = n },
+    failNext(err) { nextError = err },
   }
 }
 
@@ -99,6 +110,24 @@ describe("@plylang/d1", () => {
     assert.deepEqual(mock.calls.at(-1).params, ["u1"])
   })
 
+  it("decodes rows with JsonDecoder and surfaces DbDecodeError on bad schema", async () => {
+    const mock = mockD1()
+    const nameDec = jField("name", jStr())
+
+    mock.setFirst({ name: "Ada" })
+    const ok = await wait(queryMaybeDecode(mock.env, "SELECT name FROM u", p0(), nameDec))
+    assert.deepEqual(ok, { $$tag: "Right", value: { $$tag: "Just", value: "Ada" } })
+
+    mock.setFirst({ name: 123 })
+    const bad = await wait(queryMaybeDecode(mock.env, "SELECT name FROM u", p0(), nameDec))
+    assert.equal(bad.$$tag, "Left")
+    assert.equal(bad.value.$$tag, "DbDecodeError")
+
+    mock.setAll([{ name: "a" }, { name: "b" }])
+    const rows = await wait(queryRowsDecode(mock.env, "SELECT name FROM u", p0(), nameDec))
+    assert.deepEqual(rows, { $$tag: "Right", value: ["a", "b"] })
+  })
+
   it("decodes rows, counts, writes, and batches", async () => {
     const mock = mockD1()
     mock.setAll([{ name: "a" }, { name: "b" }])
@@ -110,11 +139,6 @@ describe("@plylang/d1", () => {
     const cnt = await wait(queryCount(mock.env, "SELECT COUNT(*) AS count FROM t", p0()))
     assert.equal(cnt.$$tag, "Right")
     assert.equal(cnt.value, 7)
-
-    mock.setFirst(null)
-    const fallback = await wait(queryAs(mock.env, "SELECT n FROM t", p0(), (row) => numAt(row, "n")))
-    assert.equal(fallback.$$tag, "Right")
-    assert.equal(fallback.value, 0)
 
     mock.setChanges(3)
     const changed = await wait(execParams(mock.env, "UPDATE t SET active = ? WHERE id = ?", p2(PBool(true), PNum(42))))
@@ -136,9 +160,17 @@ describe("@plylang/d1", () => {
     ])
   })
 
-  it("returns Left when DB binding is missing", async () => {
-    const res = await wait(queryOne({}, "SELECT 1", p0()))
-    assert.equal(res.$$tag, "Left")
-    assert.match(res.value, /not configured/)
+  it("classifies missing DB binding as DbUnavailable and UNIQUE failure as UniqueViolation", async () => {
+    const missing = await wait(queryOne({}, "SELECT 1", p0()))
+    assert.equal(missing.$$tag, "Left")
+    assert.equal(missing.value.$$tag, "DbUnavailable")
+    assert.match(dbErrorMessage(missing.value), /not configured/)
+
+    const mock = mockD1()
+    mock.failNext(new Error("D1_ERROR: UNIQUE constraint failed: users.name"))
+    const dup = await wait(execParams(mock.env, "INSERT INTO users(name) VALUES (?)", p1(PStr("ada"))))
+    assert.equal(dup.$$tag, "Left")
+    assert.equal(dup.value.$$tag, "UniqueViolation")
+    assert.equal(isUniqueViolation(dup.value), true)
   })
 })

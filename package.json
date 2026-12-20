@@ -1,6 +1,6 @@
 {
   "name": "@plylang/d1",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "license": "MIT",
   "description": "Typed Cloudflare D1 SQL query and batch helpers for Ply.",
   "repository": {
@@ -31,11 +31,12 @@
     "entry": "D1"
   },
   "dependencies": {
-    "@plylang/either": "^3.0.0",
-    "@plylang/kit": "^3.0.0",
+    "@plylang/either": "^3.1.0",
+    "@plylang/kit": "^3.1.0",
     "@plylang/maybe": "^3.0.0",
     "@plylang/prelude": "^3.0.0",
-    "@plylang/task": "^3.0.0"
+    "@plylang/strings": "^3.0.0",
+    "@plylang/task": "^3.1.0"
   },
   "devDependencies": {
     "@plylang/effect": "^3.0.0",
